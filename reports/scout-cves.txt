@@ -1,0 +1,23 @@
+
+
+## Overview
+
+                   │                       Analyzed Image                        
+───────────────────┼─────────────────────────────────────────────────────────────
+ Target            │  registry://leonardorossato/flags-api:1.0.0                 
+   digest          │  3e7e7d9d5219                                               
+   platform        │ linux/amd64                                                 
+   provenance      │ git@github.com:devfullcycle/fc4-desafio-docker-node-api.git 
+                   │  https://github.com/devfullcycle/fc4-desafio-docker-node-api/blob/c956e429c78d378e4aa1215add26c41c4c2a7f90                   
+   vulnerabilities │    0C     0H     0M     0L                                  
+   size            │ 55 MB                                                       
+   packages        │ 101                                                         
+                   │                                                             
+ Base image        │  alpine:3.25.1                                              
+                   │  deacde40308b                                               
+
+
+## Packages and Vulnerabilities
+
+  No vulnerable packages detected
+

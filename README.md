@@ -1,252 +1,264 @@
-Projeto: Full Cycle 4.0 — Docker e Containers
-Fase do projeto: Do Dev à Produção: Containerizando uma API Node.js
+# Flags API: do dev à produção com Docker
 
-# Do Dev à Produção: Containerizando uma API Node.js
+## Sobre a entrega
 
-## Descrição
+Este repositório containeriza uma API REST de feature flags (Node.js 22, TypeScript e PostgreSQL) sem alterar o código da aplicação. Um único `Dockerfile` multi-stage atende dois ambientes. O de desenvolvimento (`compose.yaml`) traz todas as dependências, reload automático com `docker compose watch` e um cliente de banco opcional. O de produção (`compose.prod.yaml`) consome uma imagem multi-arch com apenas o binário do Node, o código compilado e as dependências de produção.
 
-Neste desafio você vai pegar uma aplicação Node.js + TypeScript funcional, porém sem nenhuma infraestrutura de containers, e entregar a containerização completa dela em dois ambientes: desenvolvimento e produção.
+Nos dois ambientes as migrações são aplicadas automaticamente na subida. Em desenvolvimento, o `command` do serviço `app` roda `npm run db:migrate` antes do servidor. Em produção, um serviço de execução única (`migrate`) usa a mesma imagem da aplicação para rodar `dist/db/migrate.js`, e o `app` só inicia se ele terminar com sucesso.
 
-Cenário: você entrou em um time que mantém uma API de feature flags em produção, mas todo o fluxo de trabalho roda direto na máquina de cada desenvolvedor. Sua missão é construir do zero toda a camada de containers: um ambiente de desenvolvimento produtivo, com reload automático e ferramentas de apoio, e uma imagem de produção enxuta, segura e publicada no Docker Hub com metadados de supply chain, pronta para rodar via Docker Compose de produção.
+## Imagem no Docker Hub
 
-Os dois ambientes têm objetivos diferentes e isso deve se refletir nas suas decisões. O ambiente de desenvolvimento prioriza produtividade: feedback rápido, dependências completas, dados descartáveis. O ambiente de produção prioriza o mínimo: imagem pequena, superfície de ataque reduzida, rastreabilidade do que foi construído.
+- Repositório: <https://hub.docker.com/r/leonardorossato/flags-api>
+- Tags: `1.0.0` e `latest`, apontando para o mesmo digest
+- Digest do manifest: `sha256:9b0616937459a17fba38dd7c7735e9d8d2e02518038d4800e655a26cd5a6a3da`
 
-A entrega é puramente de containerização: o código da aplicação não deve ser alterado. Ele serve de contexto e referência.
-
-## Objetivo
-
-Entregar, em um repositório público no GitHub (fork do repositório base), o seguinte pacote:
-
-- `Dockerfile` único multi-stage com os estágios `dev`, `build` e `production`
-- `.dockerignore`
-- `compose.yaml` do ambiente de desenvolvimento, com watch, healthchecks e profiles
-- `compose.prod.yaml` do ambiente de produção, consumindo a imagem publicada no Docker Hub
-- Imagem de produção publicada em repositório público no Docker Hub: multi-arch (amd64 e arm64), com SBOM e provenance, nas tags semver e `latest`
-- Relatório de vulnerabilidades do Docker Scout em `reports/`
-- `README.md` com instruções, evidências e comandos de validação
-
-## Contexto
-
-### A aplicação existente
-
-O repositório base contém uma API REST de feature flags em Node.js + TypeScript com persistência em PostgreSQL. Ela expõe um CRUD de flags em `/flags`, identificadas por uma chave única. Características relevantes para o desafio:
-
-- Porta configurável via variável de ambiente `PORT` (padrão 3000)
-- Conexão com o banco configurável via variáveis de ambiente (host, porta, usuário, senha e nome do database)
-- Endpoint `GET /health` que responde 200 quando a aplicação e a conexão com o banco estão saudáveis
-- Scripts npm: `dev` (execução com reload automático), `build` (compila o TypeScript para `dist/`), `start` (executa o código compilado) e `db:migrate` (aplica as migrações de banco; idempotente)
-- Tratamento de SIGTERM/SIGINT com encerramento gracioso
-
-A aplicação não possui Dockerfile, compose, dockerignore ou qualquer arquivo de containerização. Esse vácuo é proposital: é exatamente o que você vai construir.
-
-As migrações não rodam sozinhas. A subida de cada ambiente, tanto de desenvolvimento quanto de produção, deve executá-las automaticamente, e a estratégia (script de inicialização, `command` no compose ou outro mecanismo) é decisão sua. O runner de migrações é compilado junto com a aplicação: após o build, ele está disponível em `dist/db/migrate.js`.
-
-## Tecnologias obrigatórias
-
-- Docker Engine ou Docker Desktop em versão recente, com Compose v2 e Buildx
-- Buildx com builder capaz de build multi-plataforma (driver `docker-container` ou equivalente)
-- Em Docker Engine no Linux, emulação QEMU/binfmt instalada para o build arm64 (ex: `docker run --privileged --rm tonistiigi/binfmt --install arm64`); o Docker Desktop já traz a emulação embutida
-- Docker Scout (CLI ou via Docker Desktop)
-- Conta no Docker Hub com repositório público
-
-É proibido alterar o código da aplicação (`src/`, `package.json`, `package-lock.json`, `tsconfig.json` e migrações). Arquivos novos de containerização, como scripts de inicialização, são permitidos.
-
-## Requisitos
-
-### 1. Dockerfile multi-stage
-
-Um único arquivo `Dockerfile` na raiz do projeto, com no mínimo os estágios nomeados `dev`, `build` e `production`.
-
-Regras que valem para o arquivo inteiro:
-
-- Nenhuma imagem base com tag `latest` ou sem tag: versões sempre fixadas
-- Instalações de dependências usando cache de build (`RUN --mount=type=cache` apontando para o diretório de cache do npm)
-- Ordem das instruções pensada para aproveitamento de cache entre builds (metadados de dependências copiados antes do restante do código)
-
-Estágio `dev`:
-
-- Instala todas as dependências, incluindo devDependencies
-- Usuário não-root e `WORKDIR` definidos
-- `CMD` executa a aplicação em modo desenvolvimento (script `dev`)
-
-Estágio `build`:
-
-- Compila o TypeScript (`npm run build`), gerando `dist/`
-
-Estágio `production`:
-
-- Parte de uma imagem base enxuta (a escolha é sua e deve ser justificada no README)
-- Contém apenas o código compilado e as dependências de produção
-- Usuário não-root
-- `HEALTHCHECK` declarado na própria imagem, validando o `GET /health`
-- `ENTRYPOINT`/`CMD` em exec form, garantindo que o processo Node receba sinais do sistema corretamente
-- Labels OCI: `org.opencontainers.image.title`, `org.opencontainers.image.description`, `org.opencontainers.image.version` e `org.opencontainers.image.source`
-
-### 2. Ambiente de desenvolvimento (compose.yaml)
-
-- Serviços `app` (build do estágio `dev`) e `db` (PostgreSQL com versão fixada), conectados por uma network nomeada declarada no arquivo
-- `db` com healthcheck e `app` dependendo dele com `condition: service_healthy`
-- Variáveis de ambiente carregadas de um arquivo `.env` (via `env_file` ou interpolação). O `.env.example` deve estar versionado com valores funcionais para a subida via compose, e o `.env` deve estar no `.gitignore`
-- Dados do PostgreSQL em volume nomeado
-- `develop.watch` configurado com, no mínimo: ação `sync` para mudanças em `src/` e ação `rebuild` para mudanças no `package.json`
-- Serviço `adminer` disponível em `http://localhost:8081`, ativado somente pelo profile `tools`
-- Migrações aplicadas automaticamente na subida do ambiente
-- Fluxo do avaliador: `cp .env.example .env` seguido de `docker compose up` deve deixar a API respondendo em `http://localhost:3000`, com `GET /flags` retornando 200, sem nenhum passo manual adicional
-
-### 3. Imagem de produção no Docker Hub
-
-- Build com `docker buildx build` a partir do estágio `production`
-- Manifest list contendo as plataformas `linux/amd64` e `linux/arm64`
-- Build com `--sbom=true` e `--provenance=true`, com as attestations publicadas junto da imagem
-- Publicada em repositório público no Docker Hub com uma tag semver (ex: `1.0.0`) e a tag `latest`, ambas apontando para o mesmo digest
-- Tamanho da imagem, reportado por `docker image ls` após `docker pull --platform linux/amd64`, menor ou igual a 350 MB
-
-### 4. Análise de vulnerabilidades (Docker Scout)
-
-- Executar `docker scout cves` contra a imagem publicada e salvar a saída completa em `reports/scout-cves.txt`
-- A imagem não pode conter nenhuma CVE de severidade CRITICAL com correção disponível (verificável com `docker scout cves --only-severity critical --only-fixed`)
-- CVEs de severidade HIGH, e CRITICAL sem correção disponível, se existirem, devem ser listadas no README com justificativa ou plano de mitigação
-
-### 5. Ambiente de produção (compose.prod.yaml)
-
-- Serviço `app` sem instrução `build`: usa a imagem publicada no Docker Hub, referenciada pela tag semver
-- Serviços `app` e `db` com restart policy (`always` ou `unless-stopped`) e limites explícitos de CPU e memória (serviços de execução única, como um eventual serviço de migração, ficam fora desta regra)
-- Nenhum bind mount de código-fonte; dados do PostgreSQL em volume nomeado
-- Mesmo esquema de variáveis de ambiente (`.env.example` → `.env`). Em produção real esses valores viriam de um gerenciador de segredos; aqui o `.env` existe para permitir a subida local pelo avaliador
-- Migrações aplicadas automaticamente na subida do ambiente
-- Healthchecks ativos: `docker compose -f compose.prod.yaml ps` deve exibir `app` e `db` como `healthy`
-- Fluxo do avaliador: `cp .env.example .env` seguido de `docker compose -f compose.prod.yaml up -d` deve deixar a API respondendo em `http://localhost:3000`, com `GET /flags` retornando 200
-
-### 6. README
-
-Substitua o conteúdo do `README.md` do repositório base pela documentação da sua entrega, com as seguintes seções:
-
-- Sobre a entrega: visão geral da solução em 1 a 2 parágrafos
-- Imagem no Docker Hub: link do repositório, comando `docker pull`, digest do manifest e comparação de tamanho entre a imagem `dev` e a imagem `production`
-- Decisões técnicas: justificativa da imagem base de produção com comparação a pelo menos 1 alternativa considerada, e explicação da estratégia de cache de build adotada
-- Como rodar (desenvolvimento): passo a passo, incluindo o uso do watch e do profile `tools`
-- Como rodar (produção): passo a passo
-- Segurança e supply chain: comandos para verificar usuário não-root, labels, SBOM e provenance; resumo do relatório do Scout e justificativa das CVEs remanescentes (HIGH, e CRITICAL sem correção disponível), se houver
-- Validação: mapeamento de cada critério de aceite ao comando que o avaliador executa para verificá-lo
-
-## Critérios de Aceite
-
-A entrega é avaliada contra os critérios abaixo. Todos são obrigatórios.
-
-Dockerfile e contexto de build
-
-☐ `Dockerfile` único na raiz com os estágios nomeados `dev`, `build` e `production`
-☐ Nenhuma imagem em `Dockerfile`, `compose.yaml` ou `compose.prod.yaml` usa tag `latest` ou omite a tag
-☐ `.dockerignore` presente, excluindo no mínimo `node_modules`, `dist`, `.git` e `.env`
-☐ Instalações de dependências usam `RUN --mount=type=cache`
-☐ `docker build --target dev .` e `docker build --target production .` concluem sem erro
-
-Ambiente de desenvolvimento
-
-☐ `cp .env.example .env && docker compose up` deixa a API respondendo em `http://localhost:3000` e `GET /flags` retorna 200 (migrações aplicadas), sem passos manuais adicionais
-☐ `db` possui healthcheck e `app` depende dele com `condition: service_healthy`
-☐ Com `docker compose watch` (ou `up --watch`), alteração em arquivo de `src/` é refletida sem rebuild e alteração no `package.json` dispara rebuild
-☐ `docker compose --profile tools up -d` sobe o cliente de banco em `http://localhost:8081`
-☐ `docker compose exec app id -u` retorna um UID diferente de 0
-☐ `.env` não está versionado e `.env.example` está, com valores funcionais
-
-Imagem de produção e Docker Hub
-
-☐ `docker buildx imagetools inspect` da imagem lista `linux/amd64` e `linux/arm64`
-☐ `docker buildx imagetools inspect` exibe as attestations de SBOM e provenance
-☐ A tag semver e a tag `latest` apontam para o mesmo digest
-☐ Após `docker pull --platform linux/amd64`, `docker image ls` reporta tamanho menor ou igual a 350 MB
-☐ `docker image inspect` mostra `User` não-root, `HEALTHCHECK` configurado e as 4 labels OCI exigidas
-☐ Com um banco acessível (ex: no ambiente de produção), o container fica `healthy` pelo `HEALTHCHECK` da própria imagem
-☐ `docker stop` encerra o container em menos de 10 segundos, sem esperar o timeout do SIGKILL
-
-Docker Scout
-
-☐ `reports/scout-cves.txt` contém a saída completa do `docker scout cves` da imagem publicada
-☐ Zero CVEs de severidade CRITICAL com correção disponível (`docker scout cves --only-severity critical --only-fixed`)
-☐ CVEs HIGH, e CRITICAL sem correção disponível, se existirem, estão listadas e justificadas no README
-
-Ambiente de produção
-
-☐ `compose.prod.yaml` não contém instrução `build` e referencia a imagem do Docker Hub pela tag semver
-☐ Os serviços `app` e `db` têm restart policy e limites de CPU e memória
-☐ Não há bind mount de código-fonte e os dados do PostgreSQL estão em volume nomeado
-☐ `cp .env.example .env && docker compose -f compose.prod.yaml up -d` deixa a API em `http://localhost:3000`, `GET /flags` retorna 200 e `ps` exibe `app` e `db` como `healthy`
-
-README
-
-☐ Contém todas as seções obrigatórias listadas no requisito 6
-☐ Inclui o link do repositório no Docker Hub e o comando `docker pull`
-☐ Justifica a escolha da imagem base de produção comparando com pelo menos 1 alternativa
-☐ A seção Validação mapeia os critérios de aceite aos comandos de verificação
-
-Consistência geral
-
-☐ O código da aplicação (`src/`, `package.json`, `package-lock.json`, `tsconfig.json`, migrações) não foi alterado
-☐ Nenhuma credencial hardcoded em `Dockerfile` ou nos arquivos compose (valores sempre vindos do `.env`); o único arquivo versionado com valores de credenciais é o `.env.example`, contendo exclusivamente credenciais de desenvolvimento local
-
-## Estrutura obrigatória do entregável
-
-```
-.
-├── Dockerfile
-├── .dockerignore
-├── compose.yaml
-├── compose.prod.yaml
-├── .env.example
-├── reports/
-│   └── scout-cves.txt
-├── src/                  (não alterar)
-├── package.json          (não alterar)
-├── package-lock.json     (não alterar)
-├── tsconfig.json         (não alterar)
-├── ...                   (demais arquivos da aplicação, não alterar)
-└── README.md             (substituído pelo aluno)
+```bash
+docker pull leonardorossato/flags-api:1.0.0
 ```
 
-Arquivos adicionais de containerização criados por você, como scripts de inicialização, podem ficar na raiz ou em uma pasta `docker/`.
+Tamanhos em `linux/amd64`, reportados por `docker image ls` (Docker 29, coluna DISK USAGE):
 
-## Entregável
+| Imagem | Tamanho | Conteúdo comprimido |
+| --- | --- | --- |
+| `dev` | 298 MB | 72,8 MB |
+| `production` | 205 MB | 55 MB |
 
-- Repositório público no GitHub, fork do repositório base, com todo o conteúdo na branch `main`
-- Repositório público no Docker Hub com a imagem de produção, com o link e o comando `docker pull` no README
+### Como a imagem é publicada
 
-## Repositório base
+```bash
+docker login
+```
 
-https://github.com/devfullcycle/fc4-desafio-docker-node-api
+```bash
+export IMAGE=leonardorossato/flags-api VERSION=1.0.0
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --target production \
+  --build-arg VERSION="${VERSION}" \
+  --sbom=true --provenance=true \
+  -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+  --push .
+```
 
-## Ordem de execução sugerida
+A publicação foi feita com o builder padrão do Docker Desktop, que já é multi-plataforma por usar o containerd image store. Em outros ambientes, crie antes um builder com `docker buildx create --name multiarch --driver docker-container --use`.
 
-**1.** Fork e exploração: leia os scripts do `package.json`, entenda as variáveis de ambiente esperadas e o funcionamento do `db:migrate`.
+No Docker Engine para Linux, instale também a emulação arm64: `docker run --privileged --rm tonistiigi/binfmt --install arm64`. O Docker Desktop já a inclui.
 
-**2.** Crie o `.dockerignore` e o estágio `dev` do Dockerfile.
+## Decisões técnicas
 
-**3.** Monte o `compose.yaml` mínimo (app + db com healthcheck e migrações automáticas) até a API responder em `http://localhost:3000`.
+### Imagem base de produção
 
-**4.** Adicione o `develop.watch` e o serviço de administração de banco sob o profile `tools`.
+A produção parte de `alpine:3.25.1` e recebe apenas o binário do Node, copiado da imagem oficial `node:22.24.0-alpine3.25`, e a biblioteca `libstdc++`.
 
-**5.** Escreva os estágios `build` e `production` e valide localmente com `docker build --target production .`.
+| Alternativa | Tamanho da base | Avaliação |
+| --- | --- | --- |
+| **`alpine` + binário do Node (escolhida)** | 205 MB já com a aplicação | Sem npm, yarn ou corepack; versões fixadas; mantém um shell para diagnóstico |
+| `node:22.24.0-alpine3.25` | 240 MB | Mais simples, mas leva npm, yarn e corepack, que não são usados em execução e ampliam a superfície de ataque |
+| `node:22.24.0-trixie-slim` | 333 MB | Usa glibc, útil para módulos nativos, mas esta aplicação não tem nenhum; a base sozinha quase atinge o limite de 350 MB |
+| `gcr.io/distroless/nodejs22-debian13:nonroot` | 212 MB | Sem shell nem gerenciador de pacotes, mas as tags não fixam a versão do Node |
 
-**6.** Crie o builder multi-plataforma no Buildx e faça o build com SBOM e provenance, publicando as duas tags no Docker Hub.
+O custo da escolha é usar musl em vez de glibc. Uma futura dependência com binário nativo precisaria ter suporte a musl.
 
-**7.** Rode o Scout contra a imagem publicada. Se houver CVE CRITICAL com correção disponível, ajuste a imagem base e republique. Salve o relatório em `reports/`.
+### Cache de build
 
-**8.** Monte o `compose.prod.yaml` consumindo a imagem publicada, incluindo a aplicação automática das migrações.
+- **Ordem das instruções:** `package.json` e `package-lock.json` são copiados antes do código. Uma mudança em `src/` não reinstala dependências.
+- **Cache do npm:** as instalações usam `RUN --mount=type=cache,target=/root/.npm`. Quando o lockfile muda, só os pacotes novos são baixados, e o cache não entra na imagem.
+- **Estágios independentes:** `build` e `prod-deps` são executados em paralelo pelo BuildKit.
+- **Build multi-arch sem emulação desnecessária:** `build` e `prod-deps` rodam em `$BUILDPLATFORM`, porque geram apenas JavaScript. O QEMU só é usado na instalação de pacotes do Alpine.
+- **Labels no fim:** mudar a versão não invalida as camadas anteriores.
 
-**9.** Escreva o README com as evidências e a seção de validação.
+### Correções de segurança sem alterar o lockfile
 
-**10.** Revisão final: percorra a checklist de critérios de aceite item por item antes do push final.
+O `package-lock.json` não pode ser alterado e fixa versões vulneráveis de dependências transitivas do Express. O estágio `prod-deps` instala as versões corrigidas com `npm install --no-save`, dentro dos ranges aceitos pelo Express:
 
-## Dicas finais
+| Pacote | Lockfile | Imagem | CVEs corrigidas |
+| --- | --- | --- | --- |
+| `proxy-addr` | 2.0.7 | 2.0.8 | CVE-2026-90711 (CRITICAL) |
+| `body-parser` | 2.3.0 | 2.4.0 | CVE-2026-111181 (HIGH) |
+| `qs` | 6.15.3 | 6.16.1 | CVE-2026-110816, CVE-2026-82417, CVE-2026-82562 (MEDIUM) |
 
-A ordem das instruções no Dockerfile determina o aproveitamento de cache. Copiar o `package.json` e o lockfile antes do restante do código muda drasticamente o tempo de rebuild durante o desenvolvimento.
+Além disso, `apk upgrade` aplica as correções do Alpine lançadas depois da imagem base. Em um projeto sem essa restrição, o correto seria atualizar o lockfile. A imagem `dev` segue o lockfile original e não deve ser exposta.
 
-O tamanho da imagem final é consequência das suas decisões (imagem base, multi-stage, apenas dependências de produção), não de um ajuste cosmético no fim. Se a imagem estourou o limite, revisite as decisões.
+## Como rodar (desenvolvimento)
 
-O `HEALTHCHECK` executa dentro da imagem final: bases enxutas nem sempre trazem `curl` ou `wget`, mas o próprio `node` (com o `fetch` global) resolve.
+Pré-requisito: Docker com Compose v2. As portas 3000 e 8081 (esta só com o profile `tools`) devem estar livres.
 
-Se o Scout apontar CVEs CRITICAL com correção disponível, o caminho quase sempre é atualizar ou trocar a imagem base, não conviver com elas.
+```bash
+cp .env.example .env
+```
 
-`docker buildx imagetools inspect` é a ferramenta para conferir plataformas, digests e attestations de uma imagem publicada sem precisar puxá-la.
+```bash
+docker compose up
+```
 
-Teste o fluxo do avaliador do zero: clone o seu próprio fork em uma pasta limpa, copie o `.env.example` e execute exatamente os comandos descritos no README. Se qualquer passo extra for necessário, o critério não está atendido.
+A API responde em `http://localhost:3000`:
+
+```bash
+curl -i http://localhost:3000/flags
+```
+
+### Reload automático (watch)
+
+```bash
+docker compose up --watch
+```
+
+| Alteração em | Ação |
+| --- | --- |
+| `src/` | `sync`: copia o arquivo e o `tsx watch` recarrega o processo, sem rebuild |
+| `src/db/migrations/` | `sync+restart`: reinicia o container e aplica as migrações |
+| `package.json`, `package-lock.json`, `tsconfig.json` | `rebuild`: reconstrói a imagem e recria o container |
+
+Ao adicionar uma dependência, atualize também o lockfile: o `npm ci` falha se os dois arquivos divergirem.
+
+### Cliente de banco (profile `tools`)
+
+```bash
+docker compose --profile tools up -d
+```
+
+Acesse o Adminer em `http://localhost:8081` com o sistema PostgreSQL, o servidor `db` e os valores de `DB_USER`, `DB_PASSWORD` e `DB_NAME` do `.env`.
+
+### Encerrar
+
+```bash
+docker compose --profile tools down
+```
+
+Acrescente `-v` para apagar também os dados do banco.
+
+## Como rodar (produção)
+
+Encerre antes o ambiente de desenvolvimento, pois ambos usam a porta 3000. Os volumes são separados (`flags-api-dev` e `flags-api-prod`).
+
+```bash
+cp .env.example .env
+```
+
+```bash
+docker compose -f compose.prod.yaml up -d
+```
+
+```bash
+docker compose -f compose.prod.yaml ps
+```
+
+```bash
+curl -i http://localhost:3000/flags
+```
+
+O serviço `migrate` termina com código 0 e aparece apenas em `ps -a`. O container `app` roda com sistema de arquivos somente leitura, sem capabilities e com `no-new-privileges`. Em produção real, as credenciais viriam de um gerenciador de segredos, não de um `.env`.
+
+Para encerrar:
+
+```bash
+docker compose -f compose.prod.yaml down
+```
+
+## Segurança e supply chain
+
+Os comandos abaixo usam esta variável:
+
+```bash
+export IMAGE=leonardorossato/flags-api
+```
+
+Usuário não-root, healthcheck e labels:
+
+```bash
+docker pull --platform linux/amd64 "${IMAGE}:1.0.0"
+docker image inspect "${IMAGE}:1.0.0" --format '{{.Config.User}}'
+docker image inspect "${IMAGE}:1.0.0" --format '{{json .Config.Healthcheck}}'
+docker image inspect "${IMAGE}:1.0.0" --format '{{json .Config.Labels}}'
+```
+
+SBOM e provenance:
+
+```bash
+docker buildx imagetools inspect "${IMAGE}:1.0.0" --format '{{json .SBOM}}'
+docker buildx imagetools inspect "${IMAGE}:1.0.0" --format '{{json .Provenance}}'
+```
+
+### Relatório do Docker Scout
+
+O relatório completo está em [reports/scout-cves.txt](reports/scout-cves.txt). Resultado para a imagem publicada, em 30/12/2026:
+
+| Plataforma | CRITICAL | HIGH | MEDIUM | LOW |
+| --- | --- | --- | --- | --- |
+| `linux/amd64` | 0 | 0 | 0 | 0 |
+| `linux/arm64` | 0 | 0 | 0 | 0 |
+
+Não há CVEs HIGH, nem CRITICAL sem correção, a justificar. Novas CVEs podem ser divulgadas depois dessa data; nesse caso, a mitigação é atualizar as versões no `Dockerfile` e publicar uma nova tag.
+
+Para reproduzir:
+
+```bash
+docker scout cves "registry://${IMAGE}:1.0.0" --platform linux/amd64 --output reports/scout-cves.txt
+docker scout cves "registry://${IMAGE}:1.0.0" --platform linux/amd64 --only-severity critical --only-fixed
+```
+
+## Validação
+
+Defina `export IMAGE=leonardorossato/flags-api` antes de executar os comandos.
+
+### Dockerfile e contexto de build
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Estágios nomeados | `grep -E '^FROM' Dockerfile` | `dev`, `build` e `production` |
+| Tags fixadas | `grep -hE '^FROM\|image:' Dockerfile compose.yaml compose.prod.yaml` | Nenhuma imagem com `latest` ou sem tag |
+| `.dockerignore` | `grep -xE 'node_modules\|dist\|\.git\|\.env' .dockerignore` | As 4 entradas |
+| Cache de dependências | `grep -A1 'type=cache' Dockerfile` | Todos os `npm ci` e `npm install` |
+| Build dev | `docker build --target dev .` | Sem erro |
+| Build produção | `docker build --target production .` | Sem erro |
+
+### Ambiente de desenvolvimento
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Subida sem passos manuais | `cp .env.example .env && docker compose up -d --wait && curl -i localhost:3000/flags` | HTTP 200 |
+| Healthcheck e dependência | `docker compose config \| grep -B1 'condition: service_healthy'` | `db` com `service_healthy` |
+| Watch: sync | `docker compose up --watch` e editar um arquivo em `src/` | Processo recarrega, sem rebuild |
+| Watch: rebuild | Com o watch ativo, editar `package.json` | Imagem reconstruída |
+| Adminer | `docker compose --profile tools up -d && curl -I localhost:8081` | HTTP 200 |
+| Usuário não-root | `docker compose exec app id -u` | `1000` |
+| `.env` fora do Git | `git ls-files .env .env.example` | Apenas `.env.example` |
+
+### Imagem de produção e Docker Hub
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Plataformas e attestations | `docker buildx imagetools inspect "${IMAGE}:1.0.0"` | `linux/amd64`, `linux/arm64` e 2 `attestation-manifest` |
+| Mesmo digest nas tags | `for t in 1.0.0 latest; do docker buildx imagetools inspect "${IMAGE}:${t}" \| grep Digest; done` | Dois digests iguais |
+| Tamanho | `docker pull --platform linux/amd64 "${IMAGE}:1.0.0" && docker image ls "${IMAGE}"` | Até 350 MB |
+| User, healthcheck e labels | `docker image inspect "${IMAGE}:1.0.0"` | `node`, `Healthcheck` e 4 labels OCI |
+| Healthcheck da imagem | `docker inspect -f '{{.State.Health.Status}}' flags-api-prod-app-1` | `healthy` |
+| Encerramento gracioso | `time docker stop flags-api-prod-app-1` | Menos de 10 segundos (cerca de 0,3 s nos testes) |
+
+### Docker Scout
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Relatório completo | `cat reports/scout-cves.txt` | Saída do `docker scout cves` |
+| Zero CRITICAL com correção | `docker scout cves "registry://${IMAGE}:1.0.0" --only-severity critical --only-fixed` | Nenhuma vulnerabilidade |
+| CVEs remanescentes | Seção [Relatório do Docker Scout](#relatório-do-docker-scout) | HIGH e CRITICAL sem correção justificadas |
+
+### Ambiente de produção
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Sem `build`, tag semver | `grep -nE 'build:\|image:' compose.prod.yaml` | Só `image:`, com `flags-api:1.0.0` |
+| Restart e limites | `docker compose -f compose.prod.yaml config \| grep -E 'restart:\|cpus:\|memory:'` | Presentes em `app` e `db` |
+| Volumes | `docker compose -f compose.prod.yaml config \| grep 'type:'` | Só `volume`, sem `bind` |
+| Subida completa | `cp .env.example .env && docker compose -f compose.prod.yaml up -d --wait app db && curl -i localhost:3000/flags` | HTTP 200 |
+| Serviços saudáveis | `docker compose -f compose.prod.yaml ps` | `app` e `db` como `healthy` |
+
+### Documentação e consistência geral
+
+| Critério | Comando | Esperado |
+| --- | --- | --- |
+| Seções do README | `grep '^## ' README.md` | As 7 seções obrigatórias |
+| Link e `docker pull` | Seção [Imagem no Docker Hub](#imagem-no-docker-hub) | Presentes |
+| Base justificada | Seção [Imagem base de produção](#imagem-base-de-produção) | Comparação com 3 alternativas |
+| Código intacto | `git diff --stat c956e42 -- src package.json package-lock.json tsconfig.json` | Saída vazia |
+| Sem credenciais fixas | `grep -niE 'password' Dockerfile compose*.yaml` | Apenas interpolação `${DB_PASSWORD...}` |

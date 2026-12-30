@@ -1,0 +1,72 @@
+# Ambiente de produção: consome a imagem publicada no Docker Hub
+name: flags-api-prod
+
+services:
+  # Execução única: aplica as migrações com a mesma imagem da aplicação e sai.
+  migrate:
+    image: leonardorossato/flags-api:1.0.0
+    command: ["dist/db/migrate.js"]
+    env_file: .env
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - flags-net
+
+  # Sem healthcheck aqui de propósito: vale o HEALTHCHECK da própria imagem.
+  app:
+    image: leonardorossato/flags-api:1.0.0
+    env_file: .env
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    networks:
+      - flags-net
+
+  db:
+    image: postgres:17.12-alpine3.25
+    environment:
+      POSTGRES_USER: ${DB_USER:?defina DB_USER no .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env}
+      POSTGRES_DB: ${DB_NAME:?defina DB_NAME no .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      # Via TCP: o servidor temporário do initdb só escuta no socket Unix, então
+      # o banco não é dado como pronto antes do fim da inicialização.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+    networks:
+      - flags-net
+
+networks:
+  flags-net:
+
+volumes:
+  db-data:

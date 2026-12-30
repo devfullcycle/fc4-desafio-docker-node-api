@@ -1,0 +1,21 @@
+# Dependências e artefatos: sempre gerados dentro da imagem
+node_modules
+dist
+npm-debug.log*
+
+# Segredos e configuração local
+.env
+.env.*
+
+# Controle de versão e ferramentas
+.git
+.gitignore
+.vscode
+.idea
+
+# Não participam do build
+Dockerfile
+.dockerignore
+compose*.yaml
+README.md
+reports

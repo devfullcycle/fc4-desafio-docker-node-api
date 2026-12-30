@@ -1,0 +1,81 @@
+# Ambiente de desenvolvimento
+name: flags-api-dev
+
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    # Migrações são idempotentes: rodam a cada subida, antes do servidor.
+    command: ["sh", "-c", "npm run db:migrate && exec npm run dev"]
+    env_file: .env
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - flags-net
+    develop:
+      watch:
+        # Código: copia o arquivo e o tsx watch recarrega o processo.
+        - action: sync
+          path: ./src
+          target: /app/src
+          ignore:
+            - db/migrations/
+        # Migrações: além de copiar, reinicia o container para aplicá-las.
+        - action: sync+restart
+          path: ./src/db/migrations
+          target: /app/src/db/migrations
+        # Dependências e configuração do compilador: exigem nova imagem.
+        - action: rebuild
+          path: ./package.json
+        - action: rebuild
+          path: ./package-lock.json
+        - action: rebuild
+          path: ./tsconfig.json
+
+  db:
+    image: postgres:17.12-alpine3.25
+    environment:
+      POSTGRES_USER: ${DB_USER:?defina DB_USER no .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env}
+      POSTGRES_DB: ${DB_NAME:?defina DB_NAME no .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Via TCP: o servidor temporário do initdb só escuta no socket Unix, então
+      # o banco não é dado como pronto antes do fim da inicialização.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - flags-net
+
+  adminer:
+    image: adminer:6.3.4
+    profiles: [tools]
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - flags-net
+
+networks:
+  flags-net:
+
+volumes:
+  db-data:
